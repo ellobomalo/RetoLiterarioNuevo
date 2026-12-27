@@ -1,0 +1,82 @@
+[
+    {
+        "titulo": "Pedro Páramo",
+        "autor": "Juan Rulfo"
+    },
+    {
+        "titulo": "Conversación en La Catedral",
+        "autor": "Mario Vargas Llosa"
+    },
+    {
+        "titulo": "Crónica de una muerte anunciada",
+        "autor": "Gabriel García Márquez"
+    },
+    {
+        "titulo": "La fiesta del chivo",
+        "autor": "Mario Vargas Llosa"
+    },
+    {
+        "titulo": "El beso de la mujer araña",
+        "autor": "Manuel Puig"
+    },
+    {
+        "titulo": "La tregua",
+        "autor": "Mario Benedetti"
+    },
+    {
+        "titulo": "Los pasos perdidos",
+        "autor": "Alejo Carpentier"
+    },
+    {
+        "titulo": "El coronel no tiene quien le escriba",
+        "autor": "Gabriel García Márquez"
+    },
+    {
+        "titulo": "La vorágine",
+        "autor": "José Eustasio Rivera"
+    },
+    {
+        "titulo": "El jardín de al lado",
+        "autor": "José Donoso"
+    },
+    {
+        "titulo": "Para esta noche",
+        "autor": "Juan Carlos Onetti"
+    },
+    {
+        "titulo": "Los ríos profundos",
+        "autor": "José María Arguedas"
+    },
+    {
+        "titulo": "El lugar sin límites",
+        "autor": "José Donoso"
+    },
+    {
+        "titulo": "Yo el Supremo",
+        "autor": "Augusto Roa Bastos"
+    },
+    {
+        "titulo": "La tierra más ajena",
+        "autor": "Alejandra Pizarnik"
+    },
+    {
+        "titulo": "Los funerales de Mamá Grande",
+        "autor": "Gabriel García Márquez"
+    },
+    {
+        "titulo": "El astillero",
+        "autor": "Juan Carlos Onetti"
+    },
+    {
+        "titulo": "Amalia",
+        "autor": "José Mármol"
+    },
+    {
+        "titulo": "El siglo de las luces",
+        "autor": "Alejo Carpentier"
+    },
+    {
+        "titulo": "Pantaleón y las visitadoras",
+        "autor": "Mario Vargas Llosa"
+    }
+]
