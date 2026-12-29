@@ -4,13 +4,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/progress_service.dart';
 import '../services/quiz_repository.dart';
+import '../services/share_service.dart';
 import '../services/sound_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/library_widgets.dart';
 import 'presentation_screen.dart';
 
-/// Very brief, atmospheric presentation screen inspired by the library room.
-/// Auto-advances to [PresentationScreen] after [introDuration] (1.6 s) and
+/// Atmospheric presentation screen inspired by the library room.
+/// Auto-advances to [PresentationScreen] after [introDuration] (3.5 s) and
 /// can be skipped immediately by tapping anywhere or pressing a key.
 class IntroScreen extends StatefulWidget {
   const IntroScreen({
@@ -18,12 +19,16 @@ class IntroScreen extends StatefulWidget {
     required this.progressService,
     required this.repository,
     required this.soundController,
-    this.introDuration = const Duration(milliseconds: 1600),
+    this.shareService = const AppShareService(),
+    this.versionLoader,
+    this.introDuration = const Duration(milliseconds: 3500),
   });
 
   final ProgressService progressService;
   final QuizRepository repository;
   final SoundController soundController;
+  final ShareService shareService;
+  final Future<String> Function()? versionLoader;
   final Duration introDuration;
 
   @override
@@ -92,6 +97,8 @@ class _IntroScreenState extends State<IntroScreen>
           progressService: widget.progressService,
           repository: widget.repository,
           soundController: widget.soundController,
+          shareService: widget.shareService,
+          versionLoader: widget.versionLoader,
         ),
         transitionsBuilder: (_, animation, _, child) => FadeTransition(
           opacity: CurvedAnimation(parent: animation, curve: Curves.easeInOut),

@@ -84,7 +84,7 @@ Future<void> showInstructionsDialog(BuildContext context) {
             const _InstructionRow(
               number: '3',
               text:
-                  'Empiezas con 5 Tomos por colección. Cada 5 errores pierdes 1 tomo.',
+                  'Tienes 5 Tomos para toda la partida (compartidos entre las 3 colecciones). Cada 5 errores acumulados pierdes 1 tomo (máximo 25 errores).',
             ),
             const SizedBox(height: 12),
             // Visual recognition legend for the Tomos life system.
@@ -112,7 +112,7 @@ Future<void> showInstructionsDialog(BuildContext context) {
                   SizedBox(width: 10),
                   Flexible(
                     child: Text(
-                      '5 Tomos · máx. 5 errores c/u',
+                      '5 Tomos globales · máx. 25 errores',
                       style: TextStyle(
                         fontSize: 12,
                         color: LibraryColors.parchmentSoft,
@@ -126,13 +126,13 @@ Future<void> showInstructionsDialog(BuildContext context) {
             const _InstructionRow(
               number: '4',
               text:
-                  'Si te queda 1 solo tomo recibirás un aviso. Al perder los 5, finaliza la partida.',
+                  'El objetivo es completar las 3 colecciones. Cuando quede 1 solo tomo verás un aviso. Al llegar a 25 errores finaliza la partida.',
             ),
             const SizedBox(height: 12),
             const _InstructionRow(
               number: '5',
               text:
-                  'Tu avance se guarda automáticamente después de cada respuesta.',
+                  'Tu avance y tus últimos 10 resultados se guardan localmente en el dispositivo.',
             ),
           ],
         ),

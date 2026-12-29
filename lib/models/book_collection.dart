@@ -62,6 +62,92 @@ class QuizQuestion {
   final List<String> options;
 }
 
+/// Global life-system rules shared across all collections in a single game run.
+/// The player starts with 5 Tomos and loses 1 Tomo every 5 accumulated errors
+/// (max 25 total errors across the entire game).
+class GlobalTomosRules {
+  const GlobalTomosRules._();
+
+  static const int maxTomos = 5;
+  static const int errorsPerTomo = 5;
+  static const int maxTotalErrors = maxTomos * errorsPerTomo; // 25
+
+  static int tomosRemainingForErrors(int totalErrors) {
+    final clamped = totalErrors.clamp(0, maxTotalErrors);
+    final lost = clamped ~/ errorsPerTomo;
+    return (maxTomos - lost).clamp(0, maxTomos);
+  }
+
+  static int errorsInCurrentTomo(int totalErrors) {
+    if (totalErrors >= maxTotalErrors) return errorsPerTomo;
+    if (totalErrors <= 0) return 0;
+    return totalErrors % errorsPerTomo;
+  }
+
+  static int errorsUntilNextTomoLoss(int totalErrors) {
+    if (totalErrors >= maxTotalErrors) return 0;
+    return errorsPerTomo - errorsInCurrentTomo(totalErrors);
+  }
+
+  static bool isLastTomo(int totalErrors) =>
+      tomosRemainingForErrors(totalErrors) == 1;
+
+  static bool isGameOver(int totalErrors) => totalErrors >= maxTotalErrors;
+}
+
+/// Persistent summary of a finished game run (victory or out of tomos).
+class GameHistoryEntry {
+  const GameHistoryEntry({
+    required this.id,
+    required this.playedAtIso,
+    required this.score,
+    required this.totalErrors,
+    required this.completedCollections,
+    required this.totalCollections,
+    required this.tomosRemaining,
+    required this.isVictory,
+  });
+
+  factory GameHistoryEntry.fromJson(Map<String, dynamic> json) {
+    return GameHistoryEntry(
+      id: json['id'] as String? ?? '',
+      playedAtIso: json['playedAtIso'] as String? ?? '',
+      score: (json['score'] as num?)?.toInt() ?? 0,
+      totalErrors: (json['totalErrors'] as num?)?.toInt() ?? 0,
+      completedCollections:
+          (json['completedCollections'] as num?)?.toInt() ?? 0,
+      totalCollections: (json['totalCollections'] as num?)?.toInt() ??
+          LiteraryCollection.all.length,
+      tomosRemaining: (json['tomosRemaining'] as num?)?.toInt() ?? 0,
+      isVictory: json['isVictory'] as bool? ?? false,
+    );
+  }
+
+  static const int maxEntries = 10;
+
+  final String id;
+  final String playedAtIso;
+  final int score;
+  final int totalErrors;
+  final int completedCollections;
+  final int totalCollections;
+  final int tomosRemaining;
+  final bool isVictory;
+
+  DateTime get playedAt => DateTime.tryParse(playedAtIso) ?? DateTime.now();
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'playedAtIso': playedAtIso,
+        'score': score,
+        'totalErrors': totalErrors,
+        'completedCollections': completedCollections,
+        'totalCollections': totalCollections,
+        'tomosRemaining': tomosRemaining,
+        'isVictory': isVictory,
+      };
+}
+
 /// Persistent progress for a single [LiteraryCollection].
 class CollectionProgress {
   const CollectionProgress({
@@ -79,13 +165,15 @@ class CollectionProgress {
     required String collectionId,
     required int totalQuestions,
     required List<int> questionOrder,
+    int? globalTomos,
+    int? globalErrorsInTomo,
   }) {
     return CollectionProgress(
       collectionId: collectionId,
       score: 0,
       totalErrors: 0,
-      errorsInTomo: 0,
-      tomos: maxTomos,
+      errorsInTomo: globalErrorsInTomo ?? 0,
+      tomos: globalTomos ?? maxTomos,
       currentIndex: 0,
       totalQuestions: totalQuestions,
       questionOrder: questionOrder,
@@ -106,8 +194,9 @@ class CollectionProgress {
     );
   }
 
-  static const int maxTomos = 5;
-  static const int errorsPerTomo = 5;
+  static const int maxTomos = GlobalTomosRules.maxTomos;
+  static const int errorsPerTomo = GlobalTomosRules.errorsPerTomo;
+  static const int maxTotalErrors = GlobalTomosRules.maxTotalErrors;
 
   final String collectionId;
   final int score;

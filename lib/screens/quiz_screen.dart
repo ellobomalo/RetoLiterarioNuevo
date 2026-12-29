@@ -3,12 +3,15 @@ import 'package:material_ui/material_ui.dart';
 import '../models/book_collection.dart';
 import '../services/progress_service.dart';
 import '../services/quiz_repository.dart';
+import '../services/share_service.dart';
 import '../services/sound_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/library_widgets.dart';
+import 'settings_screen.dart';
 
 /// Trivia reading desk screen for a single [LiteraryCollection]:
-/// 3 author choices (A/B/C), 5 leather-bound Tomos, visual error pips,
+/// 3 author choices (A/B/C), 5 global leather-bound Tomos shared across all
+/// collections (1 tomo lost every 5 errors, max 25 errors total),
 /// aged-parchment question card, and clear non-color-only feedback.
 class QuizScreen extends StatefulWidget {
   const QuizScreen({
@@ -17,12 +20,16 @@ class QuizScreen extends StatefulWidget {
     required this.progressService,
     required this.repository,
     required this.soundController,
+    this.shareService = const AppShareService(),
+    this.versionLoader,
   });
 
   final LiteraryCollection collection;
   final ProgressService progressService;
   final QuizRepository repository;
   final SoundController soundController;
+  final ShareService shareService;
+  final Future<String> Function()? versionLoader;
 
   @override
   State<QuizScreen> createState() => _QuizScreenState();
@@ -37,6 +44,7 @@ class _QuizScreenState extends State<QuizScreen>
   CollectionProgress? _progress;
   QuizQuestion? _currentQuestion;
   int _displayedQuestionNumber = 1;
+  int _globalErrors = 0;
   String? _selectedOption;
   bool _isLoading = true;
   String? _errorMessage;
@@ -71,19 +79,42 @@ class _QuizScreenState extends State<QuizScreen>
 
     try {
       final entries = await widget.repository.loadCollection(widget.collection);
-      var saved = widget.progressService.loadProgress(widget.collection.id);
+      var globalErrors = widget.progressService.loadGlobalErrors(
+        LiteraryCollection.all,
+      );
+      if (GlobalTomosRules.isGameOver(globalErrors)) {
+        globalErrors = 0;
+        await widget.progressService.saveGlobalErrors(0);
+      }
 
+      var saved = widget.progressService.loadProgress(widget.collection.id);
       if (saved == null ||
           saved.questionOrder.length != entries.length ||
           saved.totalQuestions != entries.length ||
-          saved.isCompleted ||
-          saved.isGameOver) {
+          saved.isCompleted) {
         saved = CollectionProgress.initial(
           collectionId: widget.collection.id,
           totalQuestions: entries.length,
           questionOrder: generateShuffledOrder(entries.length),
+          globalTomos: GlobalTomosRules.tomosRemainingForErrors(globalErrors),
+          globalErrorsInTomo:
+              GlobalTomosRules.errorsInCurrentTomo(globalErrors),
         );
         await widget.progressService.saveProgress(saved);
+      } else {
+        // Keep legacy fields synchronized with global tomos count.
+        final syncedTomos =
+            GlobalTomosRules.tomosRemainingForErrors(globalErrors);
+        final syncedErrorsInTomo =
+            GlobalTomosRules.errorsInCurrentTomo(globalErrors);
+        if (saved.tomos != syncedTomos ||
+            saved.errorsInTomo != syncedErrorsInTomo) {
+          saved = saved.copyWith(
+            tomos: syncedTomos,
+            errorsInTomo: syncedErrorsInTomo,
+          );
+          await widget.progressService.saveProgress(saved);
+        }
       }
 
       final question = _buildQuestionAt(entries, saved, saved.currentIndex);
@@ -92,6 +123,7 @@ class _QuizScreenState extends State<QuizScreen>
       setState(() {
         _entries = entries;
         _progress = saved;
+        _globalErrors = globalErrors;
         _currentQuestion = question;
         _displayedQuestionNumber = saved!.currentIndex + 1;
         _selectedOption = null;
@@ -115,11 +147,101 @@ class _QuizScreenState extends State<QuizScreen>
     return buildQuestionForEntry(entries, entryIdx, optionCount: 3);
   }
 
-  Future<void> _toggleSound() async {
-    final nextMuted = !widget.soundController.isMuted;
-    widget.soundController.isMuted = nextMuted;
-    await widget.progressService.setSoundEnabled(!nextMuted);
+  Future<void> _openSettings() async {
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    await Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration: disableAnimations
+            ? Duration.zero
+            : const Duration(milliseconds: 260),
+        pageBuilder: (_, _, _) => SettingsScreen(
+          progressService: widget.progressService,
+          soundController: widget.soundController,
+          shareService: widget.shareService,
+          versionLoader: widget.versionLoader,
+        ),
+        transitionsBuilder: (_, animation, _, child) => FadeTransition(
+          opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+          child: child,
+        ),
+      ),
+    );
+    if (!mounted) return;
     setState(() {});
+  }
+
+  ({int totalScore, int completedCollections}) _computeGlobalTotals() {
+    final allProgress = widget.progressService.loadAllProgress(
+      LiteraryCollection.all,
+    );
+    var totalScore = 0;
+    var completedCollections = 0;
+    for (final c in LiteraryCollection.all) {
+      final p = allProgress[c.id];
+      if (p != null) {
+        totalScore += p.score;
+        if (p.isCompleted) completedCollections++;
+      }
+    }
+    return (
+      totalScore: totalScore,
+      completedCollections: completedCollections,
+    );
+  }
+
+  Future<void> _recordRunToHistory({
+    required bool isVictory,
+    required int totalScore,
+    required int completedCollections,
+    required int globalErrors,
+  }) async {
+    final entry = GameHistoryEntry(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      playedAtIso: DateTime.now().toIso8601String(),
+      score: totalScore,
+      totalErrors: globalErrors,
+      completedCollections: completedCollections,
+      totalCollections: LiteraryCollection.all.length,
+      tomosRemaining: GlobalTomosRules.tomosRemainingForErrors(globalErrors),
+      isVictory: isVictory,
+    );
+    await widget.progressService.addHistoryEntry(entry);
+  }
+
+  Future<void> _shareResult({
+    required BuildContext buttonContext,
+    required int score,
+    required int totalErrors,
+    required int completedCollections,
+    required int tomosRemaining,
+    required bool isVictory,
+  }) async {
+    final text = formatGameResultShareText(
+      score: score,
+      totalErrors: totalErrors,
+      completedCollections: completedCollections,
+      totalCollections: LiteraryCollection.all.length,
+      tomosRemaining: tomosRemaining,
+      isVictory: isVictory,
+    );
+    try {
+      await widget.shareService.shareText(
+        text,
+        subject: 'Mi resultado en Reto Literario',
+        context: buttonContext,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: LibraryColors.walnutElevated,
+          content: Text(
+            'No se pudo abrir el menú para compartir.',
+            style: TextStyle(color: LibraryColors.creamLight),
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _selectOption(String option) async {
@@ -130,30 +252,32 @@ class _QuizScreenState extends State<QuizScreen>
     }
 
     final isCorrect = option == question.correctAutor;
+    final prevTomos = GlobalTomosRules.tomosRemainingForErrors(_globalErrors);
     var nextScore = progress.score;
-    var nextTotalErrors = progress.totalErrors;
-    var nextErrorsInTomo = progress.errorsInTomo;
-    var nextTomos = progress.tomos;
-    var lostTomoNow = false;
+    var nextCollectionErrors = progress.totalErrors;
+    var nextGlobalErrors = _globalErrors;
 
     if (isCorrect) {
       nextScore++;
     } else {
-      nextTotalErrors++;
-      nextErrorsInTomo++;
-      if (nextErrorsInTomo >= CollectionProgress.errorsPerTomo) {
-        nextErrorsInTomo = 0;
-        nextTomos = (nextTomos - 1).clamp(0, CollectionProgress.maxTomos);
-        lostTomoNow = true;
-      }
+      nextCollectionErrors++;
+      nextGlobalErrors =
+          (nextGlobalErrors + 1).clamp(0, GlobalTomosRules.maxTotalErrors);
     }
 
+    final nextTomos =
+        GlobalTomosRules.tomosRemainingForErrors(nextGlobalErrors);
+    final nextErrorsInTomo =
+        GlobalTomosRules.errorsInCurrentTomo(nextGlobalErrors);
+    final lostTomoNow = nextTomos < prevTomos;
+    final isNowGameOver = GlobalTomosRules.isGameOver(nextGlobalErrors);
+
     final nextIndex =
-        nextTomos == 0 ? progress.currentIndex : progress.currentIndex + 1;
+        isNowGameOver ? progress.currentIndex : progress.currentIndex + 1;
 
     final updated = progress.copyWith(
       score: nextScore,
-      totalErrors: nextTotalErrors,
+      totalErrors: nextCollectionErrors,
       errorsInTomo: nextErrorsInTomo,
       tomos: nextTomos,
       currentIndex: nextIndex,
@@ -162,9 +286,11 @@ class _QuizScreenState extends State<QuizScreen>
     setState(() {
       _selectedOption = option;
       _progress = updated;
+      _globalErrors = nextGlobalErrors;
     });
 
     await widget.progressService.saveProgress(updated);
+    await widget.progressService.saveGlobalErrors(nextGlobalErrors);
 
     if (isCorrect) {
       if (!mounted || !MediaQuery.disableAnimationsOf(context)) {
@@ -174,18 +300,29 @@ class _QuizScreenState extends State<QuizScreen>
       return;
     }
 
-    if (updated.isGameOver) {
+    if (isNowGameOver) {
+      final totals = _computeGlobalTotals();
+      await _recordRunToHistory(
+        isVictory: false,
+        totalScore: totals.totalScore,
+        completedCollections: totals.completedCollections,
+        globalErrors: nextGlobalErrors,
+      );
       await widget.soundController.playIncorrect();
       if (mounted) {
-        await _showGameOverDialog(updated);
+        await _showGameOverDialog(
+          totalScore: totals.totalScore,
+          completedCollections: totals.completedCollections,
+          globalErrors: nextGlobalErrors,
+        );
       }
       return;
     }
 
-    if (lostTomoNow && updated.tomos == 1) {
+    if (lostTomoNow && nextTomos == 1) {
       await widget.soundController.playLastTomoWarning();
       if (mounted) {
-        await _showLastTomoWarningDialog();
+        await _showLastTomoWarningDialog(nextGlobalErrors);
       }
       return;
     }
@@ -203,13 +340,29 @@ class _QuizScreenState extends State<QuizScreen>
       final allProgress = widget.progressService.loadAllProgress(
         LiteraryCollection.all,
       );
+      final totals = _computeGlobalTotals();
       if (widget.progressService.isGlobalVictory(
         LiteraryCollection.all,
         allProgress,
       )) {
-        await _showGlobalVictoryDialog(allProgress);
+        await _recordRunToHistory(
+          isVictory: true,
+          totalScore: totals.totalScore,
+          completedCollections: totals.completedCollections,
+          globalErrors: _globalErrors,
+        );
+        if (!mounted) return;
+        await _showGlobalVictoryDialog(
+          totalScore: totals.totalScore,
+          globalErrors: _globalErrors,
+        );
       } else {
-        await _showCollectionCompletedDialog(progress);
+        await _showCollectionCompletedDialog(
+          progress,
+          totalScore: totals.totalScore,
+          completedCollections: totals.completedCollections,
+          globalErrors: _globalErrors,
+        );
       }
       return;
     }
@@ -226,12 +379,13 @@ class _QuizScreenState extends State<QuizScreen>
     });
   }
 
-  Future<void> _restartCollection() async {
-    await widget.progressService.clearCollectionProgress(widget.collection.id);
+  Future<void> _startNewGlobalGame() async {
+    await widget.progressService.clearAllProgress(LiteraryCollection.all);
     await _loadCollectionAndProgress();
   }
 
-  Future<void> _showLastTomoWarningDialog() {
+  Future<void> _showLastTomoWarningDialog(int globalErrors) {
+    final remaining = GlobalTomosRules.maxTotalErrors - globalErrors;
     return showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -243,9 +397,10 @@ class _QuizScreenState extends State<QuizScreen>
             Expanded(child: Text('¡Último Tomo!')),
           ],
         ),
-        content: const Text(
-          '¡Atención! Solo te queda un tomo en la estantería.\n'
-          'Evita cometer 5 errores más para no perder la partida.',
+        content: Text(
+          'Solo te queda 1 tomo para toda la partida '
+          '($globalErrors/${GlobalTomosRules.maxTotalErrors} errores).\n'
+          'Con $remaining errores más finalizará la partida.',
         ),
         actions: [
           FilledButton(
@@ -257,7 +412,12 @@ class _QuizScreenState extends State<QuizScreen>
     );
   }
 
-  Future<void> _showGameOverDialog(CollectionProgress progress) {
+  Future<void> _showGameOverDialog({
+    required int totalScore,
+    required int completedCollections,
+    required int globalErrors,
+  }) {
+    final totalCollections = LiteraryCollection.all.length;
     return showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -273,11 +433,32 @@ class _QuizScreenState extends State<QuizScreen>
           ],
         ),
         content: Text(
-          'Has perdido todos tus tomos en "${widget.collection.title}".\n\n'
-          'Puntaje alcanzado: ${progress.score}\n'
-          'Errores cometidos: ${progress.totalErrors}',
+          'Has alcanzado el límite de $globalErrors/${GlobalTomosRules.maxTotalErrors} errores en la partida.\n\n'
+          'Puntaje total: $totalScore pts\n'
+          'Colecciones completadas: $completedCollections/$totalCollections\n\n'
+          'Tu resultado quedó guardado en el historial.',
         ),
+        actionsAlignment: MainAxisAlignment.end,
+        actionsOverflowAlignment: OverflowBarAlignment.end,
         actions: [
+          Builder(
+            builder: (btnCtx) => OutlinedButton.icon(
+              onPressed: () => _shareResult(
+                buttonContext: btnCtx,
+                score: totalScore,
+                totalErrors: globalErrors,
+                completedCollections: completedCollections,
+                tomosRemaining: 0,
+                isVictory: false,
+              ),
+              icon: const Icon(
+                Icons.share_rounded,
+                size: 18,
+                color: LibraryColors.brassGold,
+              ),
+              label: const Text('Compartir'),
+            ),
+          ),
           TextButton(
             onPressed: () {
               Navigator.of(ctx).pop();
@@ -288,16 +469,26 @@ class _QuizScreenState extends State<QuizScreen>
           FilledButton(
             onPressed: () async {
               Navigator.of(ctx).pop();
-              await _restartCollection();
+              await _startNewGlobalGame();
             },
-            child: const Text('Reintentar'),
+            child: const Text('Nueva partida'),
           ),
         ],
       ),
     );
   }
 
-  Future<void> _showCollectionCompletedDialog(CollectionProgress progress) {
+  Future<void> _showCollectionCompletedDialog(
+    CollectionProgress progress, {
+    required int totalScore,
+    required int completedCollections,
+    required int globalErrors,
+  }) {
+    final tomosRemaining =
+        GlobalTomosRules.tomosRemainingForErrors(globalErrors);
+    final totalCollections = LiteraryCollection.all.length;
+    final remaining = totalCollections - completedCollections;
+
     return showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -314,18 +505,31 @@ class _QuizScreenState extends State<QuizScreen>
           ],
         ),
         content: Text(
-          'Completaste "${widget.collection.title}".\n\n'
-          'Puntaje: ${progress.score} / ${progress.totalQuestions}\n'
-          'Errores: ${progress.totalErrors}\n'
-          'Tomos restantes: ${progress.tomos}',
+          'Completaste "${widget.collection.title}" (${progress.score}/${progress.totalQuestions} pts).\n\n'
+          'Avance global: $completedCollections/$totalCollections colecciones\n'
+          'Puntaje total: $totalScore pts\n'
+          'Errores acumulados: $globalErrors/${GlobalTomosRules.maxTotalErrors}\n'
+          'Tomos restantes: $tomosRemaining/${GlobalTomosRules.maxTomos}\n\n'
+          'Te ${remaining == 1 ? "falta 1 colección" : "faltan $remaining colecciones"} para completar el reto.',
         ),
         actions: [
-          TextButton(
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              await _restartCollection();
-            },
-            child: const Text('Volver a jugar'),
+          Builder(
+            builder: (btnCtx) => OutlinedButton.icon(
+              onPressed: () => _shareResult(
+                buttonContext: btnCtx,
+                score: totalScore,
+                totalErrors: globalErrors,
+                completedCollections: completedCollections,
+                tomosRemaining: tomosRemaining,
+                isVictory: false,
+              ),
+              icon: const Icon(
+                Icons.share_rounded,
+                size: 18,
+                color: LibraryColors.brassGold,
+              ),
+              label: const Text('Compartir'),
+            ),
           ),
           FilledButton(
             onPressed: () {
@@ -339,15 +543,13 @@ class _QuizScreenState extends State<QuizScreen>
     );
   }
 
-  Future<void> _showGlobalVictoryDialog(
-    Map<String, CollectionProgress> allProgress,
-  ) {
-    var totalScore = 0;
-    var totalErrors = 0;
-    for (final p in allProgress.values) {
-      totalScore += p.score;
-      totalErrors += p.totalErrors;
-    }
+  Future<void> _showGlobalVictoryDialog({
+    required int totalScore,
+    required int globalErrors,
+  }) {
+    final tomosRemaining =
+        GlobalTomosRules.tomosRemainingForErrors(globalErrors);
+    final totalCollections = LiteraryCollection.all.length;
 
     return showDialog<void>(
       context: context,
@@ -365,11 +567,38 @@ class _QuizScreenState extends State<QuizScreen>
           ],
         ),
         content: Text(
-          '¡Felicitaciones! Completaste las 3 colecciones de Reto Literario.\n\n'
-          'Puntaje total: $totalScore\n'
-          'Errores totales: $totalErrors',
+          '¡Felicitaciones! Completaste las $totalCollections colecciones de Reto Literario.\n\n'
+          'Puntaje total: $totalScore pts\n'
+          'Errores acumulados: $globalErrors/${GlobalTomosRules.maxTotalErrors}\n'
+          'Tomos restantes: $tomosRemaining/${GlobalTomosRules.maxTomos}\n\n'
+          'Tu resultado quedó guardado en el historial.',
         ),
         actions: [
+          Builder(
+            builder: (btnCtx) => OutlinedButton.icon(
+              onPressed: () => _shareResult(
+                buttonContext: btnCtx,
+                score: totalScore,
+                totalErrors: globalErrors,
+                completedCollections: totalCollections,
+                tomosRemaining: tomosRemaining,
+                isVictory: true,
+              ),
+              icon: const Icon(
+                Icons.share_rounded,
+                size: 18,
+                color: LibraryColors.brassGold,
+              ),
+              label: const Text('Compartir'),
+            ),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.of(ctx).pop();
+              await _startNewGlobalGame();
+            },
+            child: const Text('Nueva partida'),
+          ),
           FilledButton(
             onPressed: () {
               Navigator.of(ctx).pop();
@@ -384,21 +613,17 @@ class _QuizScreenState extends State<QuizScreen>
 
   @override
   Widget build(BuildContext context) {
-    final isMuted = widget.soundController.isMuted;
-
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppBar(
         title: Text(widget.collection.title),
         actions: [
           IconButton(
-            tooltip: isMuted ? 'Activar sonidos' : 'Silenciar sonidos',
-            onPressed: _toggleSound,
-            icon: Icon(
-              isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-              color: isMuted
-                  ? LibraryColors.parchmentSoft
-                  : LibraryColors.sconceGlow,
+            tooltip: 'Configuración',
+            onPressed: _openSettings,
+            icon: const Icon(
+              Icons.settings_rounded,
+              color: LibraryColors.sconceGlow,
             ),
           ),
           const SizedBox(width: 4),
@@ -481,6 +706,10 @@ class _QuizScreenState extends State<QuizScreen>
     final hasAnswered = _selectedOption != null;
     final isLastQuestion = progress.isCompleted;
     final isAnswerCorrect = _selectedOption == question.correctAutor;
+    final isGlobalGameOver = GlobalTomosRules.isGameOver(_globalErrors);
+    final tomosRemaining =
+        GlobalTomosRules.tomosRemainingForErrors(_globalErrors);
+    final errorsInTomo = GlobalTomosRules.errorsInCurrentTomo(_globalErrors);
     final textTheme = Theme.of(context).textTheme;
     const optionLetters = ['A', 'B', 'C'];
 
@@ -542,10 +771,11 @@ class _QuizScreenState extends State<QuizScreen>
         ),
         const SizedBox(height: 14),
 
-        // Tomos shelf bar with visual error pips.
+        // Global Tomos shelf bar with visual error pips and discreet 1-tomo notice.
         _TomosBar(
-          tomosRemaining: progress.tomos,
-          errorsInTomo: progress.errorsInTomo,
+          tomosRemaining: tomosRemaining,
+          errorsInTomo: errorsInTomo,
+          globalErrors: _globalErrors,
         ),
         const SizedBox(height: 18),
 
@@ -645,7 +875,7 @@ class _QuizScreenState extends State<QuizScreen>
         // Feedback banner + primary advance button.
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 220),
-          child: (hasAnswered && !progress.isGameOver)
+          child: (hasAnswered && !isGlobalGameOver)
               ? Column(
                   key: const ValueKey('feedback'),
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -685,19 +915,24 @@ class _TomosBar extends StatelessWidget {
   const _TomosBar({
     required this.tomosRemaining,
     required this.errorsInTomo,
+    required this.globalErrors,
   });
 
   final int tomosRemaining;
   final int errorsInTomo;
+  final int globalErrors;
 
   @override
   Widget build(BuildContext context) {
-    final isDanger = errorsInTomo >= 4 || tomosRemaining == 1;
+    final isLastTomo = tomosRemaining == 1;
+    final isDanger = errorsInTomo >= 4 || isLastTomo || tomosRemaining == 0;
+    final errorsLeft =
+        (GlobalTomosRules.maxTotalErrors - globalErrors).clamp(0, 25);
 
     return Semantics(
       label:
-          'Te quedan $tomosRemaining de ${CollectionProgress.maxTomos} tomos. '
-          'Errores en este tomo: $errorsInTomo de ${CollectionProgress.errorsPerTomo}.',
+          'Te quedan $tomosRemaining de ${GlobalTomosRules.maxTomos} tomos globales. '
+          'Errores acumulados: $globalErrors de ${GlobalTomosRules.maxTotalErrors}.',
       child: LibraryPanel(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         backgroundColor: LibraryColors.mahoganyDark.withValues(alpha: 0.84),
@@ -705,72 +940,115 @@ class _TomosBar extends StatelessWidget {
             ? LibraryColors.terracotta.withValues(alpha: 0.65)
             : LibraryColors.brassGold.withValues(alpha: 0.24),
         borderRadius: 14,
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 5 miniature leather-bound Tomos.
             Row(
-              mainAxisSize: MainAxisSize.min,
-              children: List.generate(CollectionProgress.maxTomos, (index) {
-                final active = index < tomosRemaining;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: TomoIcon(
-                    active: active,
-                    isWarning: active && tomosRemaining == 1,
-                    width: 21,
-                    height: 27,
-                  ),
-                );
-              }),
-            ),
-            const Spacer(),
-            // Visual 5-pip error meter (Recognition rather than recall).
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  'Errores: $errorsInTomo/${CollectionProgress.errorsPerTomo}',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: isDanger
-                        ? LibraryColors.terracottaLight
-                        : LibraryColors.parchmentSoft,
-                  ),
-                ),
-                const SizedBox(height: 5),
+                // 5 miniature leather-bound Tomos (global lives).
                 Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: List.generate(
-                    CollectionProgress.errorsPerTomo,
-                    (idx) {
-                      final filled = idx < errorsInTomo;
-                      return Container(
-                        width: 8,
-                        height: 8,
-                        margin: const EdgeInsets.only(left: 4),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: filled
-                              ? (isDanger
-                                  ? LibraryColors.terracottaLight
-                                  : LibraryColors.terracotta)
-                              : LibraryColors.espressoDeep
-                                  .withValues(alpha: 0.65),
-                          border: Border.all(
-                            color: filled
-                                ? LibraryColors.terracottaLight
-                                : LibraryColors.woodBorder,
-                            width: 1,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+                  children: List.generate(GlobalTomosRules.maxTomos, (index) {
+                    final active = index < tomosRemaining;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: TomoIcon(
+                        active: active,
+                        isWarning: active && isLastTomo,
+                        width: 21,
+                        height: 27,
+                      ),
+                    );
+                  }),
+                ),
+                const Spacer(),
+                // Global error counter + 5-pip meter for the active tomo.
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Errores: $globalErrors/${GlobalTomosRules.maxTotalErrors}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: isDanger
+                            ? LibraryColors.terracottaLight
+                            : LibraryColors.parchmentSoft,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: List.generate(
+                        GlobalTomosRules.errorsPerTomo,
+                        (idx) {
+                          final filled = idx < errorsInTomo;
+                          return Container(
+                            width: 8,
+                            height: 8,
+                            margin: const EdgeInsets.only(left: 4),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: filled
+                                  ? (isDanger
+                                      ? LibraryColors.terracottaLight
+                                      : LibraryColors.terracotta)
+                                  : LibraryColors.espressoDeep
+                                      .withValues(alpha: 0.65),
+                              border: Border.all(
+                                color: filled
+                                    ? LibraryColors.terracottaLight
+                                    : LibraryColors.woodBorder,
+                                width: 1,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
+            if (isLastTomo) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF4F2014).withValues(alpha: 0.85),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: LibraryColors.terracottaLight.withValues(alpha: 0.55),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(
+                      Icons.warning_amber_rounded,
+                      size: 14,
+                      color: LibraryColors.terracottaLight,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        'Último tomo · te ${errorsLeft == 1 ? "queda 1 error" : "quedan $errorsLeft errores"}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: LibraryColors.creamLight,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),
